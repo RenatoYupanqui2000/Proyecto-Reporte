@@ -1,0 +1,185 @@
+//*  %%INCLIB MBVP.PROD.SYMBOLS %%INCMEM GLOBALES
+//UGJPPAG1 JOB (EEUG,1),'UG',
+//             CLASS=C,
+//             MSGCLASS=X,
+//             REGION=0M,
+//             MSGLEVEL=(1,1)
+//*
+//JOBLIB   DD DSN=PEBP.ALTAMIRA.LOADLIB.BATCH,DISP=SHR
+//         DD DSN=PEBP.ALTAMIRA.LOADLIB.RUTINAS,DISP=SHR
+//         DD DSN=LDB2DPPA.SDSNEXIT,DISP=SHR
+//         DD DSN=LDB2DPPA.SDSNLOAD,DISP=SHR
+//*
+//**********************************************************************
+//*- REPORTE: REPORTE DE CUOTAS PAGADAS (COBRANZAS JUDICIAL)          -*
+//*- AUTHOR : RENATO YUPANQUI                                         -*
+//*- JCL    : UGJPPAGO                                                -*
+//*- SRC    : UG4CPAG0                                                -*
+//**********************************************************************
+//*----------------------- VARIABLES DE FECHA -------------------------*
+//* PARA EL DIA ACTUAL                                                 *
+//* %%SET %%FECHA = 20%%ODATE                                          *
+//**********************************************************************
+//* PASO    : UGPAGO01                                                 *
+//* PGM/UTIL: ICEMAN                                                   *
+//* OBJETIVO: EXTRAER CONTRATOS ACTIVOS (SITPRES='0' DE LA MAE (D)     *
+//**********************************************************************
+//UGPAGO01 EXEC PGM=ICEMAN
+//SORTIN   DD DSN=PEBP.UGFD.FVM06.ABCWMAE0.D1%%ODATE,DISP=SHR
+//SORTOUT  DD DSN=PEBP.UGFD.FIX.ACTMAE0.D1%%ODATE,
+//            DISP=(NEW,CATLG,DELETE),UNIT=3390,
+//            SPACE=(CYL,(100,50),RLSE),
+//            DCB=(RECFM=FB,LRECL=18,BLKSIZE=0,DSORG=PS)
+//SYSOUT   DD SYSOUT=*
+//SYSIN    DD  *
+  SORT FIELDS=(1,18,CH,A)
+  OUTREC FIELDS=(1,18)
+  INCLUDE COND=(195,1,CH,EQ,C'0')
+  SUM FIELDS=NONE
+//**********************************************************************
+//* PASO    : UGPAGO02                                                 *
+//* PGM/UTIL: IDCAMS                                                   *
+//* OBJETIVO:                                                          *
+//* VERIFICA LA EXISTENCIA DE ARCHIVO CREADO EN PASO UGPAGO01          *
+//* PEBP.UGFD.FIX.ACTMAE0.D1%%ODATE                                    *
+//**********************************************************************
+//UGPAGO02 EXEC PGM=IDCAMS
+//SYSPRINT DD SYSOUT=*
+//SYSOUT   DD SYSOUT=*
+//SYSIN    DD *
+  LISTCAT -
+   ENTRIES (PEBP.UGFD.FIX.ACTMAE0.D1%%ODATE) ALL
+/*
+//IFRC01  IF ( UGPAGO02.RC > 03 ) THEN
+//**********************************************************************
+//* PASO    : UGPAGO03                                                 *
+//* PGM/UTIL: IDCAMS                                                   *
+//* OBJETIVO:                                                          *
+//* CREA ARCHIVO VACIO PEBP.UGFD.FIX.ACTMAE0.D1%%ODATE                 *
+//* EN CASO NO SE CREE EN EL PASO UGPAGO02                             *
+//**********************************************************************
+//UGPAGO03 EXEC PGM=IDCAMS
+//CSDI     DD DUMMY
+//CSDO     DD DSN=PEBP.UGFD.FIX.ACTMAE0.D1%%ODATE,
+//            DISP=(NEW,CATLG,DELETE),UNIT=3390,
+//            SPACE=(CYL,(100,50),RLSE),
+//            DCB=(RECFM=FB,LRECL=18,BLKSIZE=0,DSORG=PS)
+//SYSPRINT DD SYSOUT=*
+//SYSIN    DD *
+  REPRO INFILE(CSDI) OUTFILE(CSDO)
+//IFRC01   ENDIF
+//**********************************************************************
+//* PASO    : UGPAGO05                                                 *
+//* PGM/UTIL: ICEMAN                                                   *
+//* OBJETIVO: CONSOLIDA Y FILTRA ARCHIVOS ICDTCAM                      *
+//*           FILTRA SOLO ICYOPERA='10' (FACTURACION)                  *
+//*           EXTRAE CAMPOS NECESARIOS PARA CALCULO SEGUROS            *
+//**********************************************************************
+//UGPAGO05 EXEC PGM=ICEMAN,COND=(0,NE)
+//SYSOUT   DD SYSOUT=*
+//SORTIN   DD DSN=PEBP.ICFD.FIX.ICDTCAMA.D1%%ODATE,DISP=SHR
+//         DD DSN=PEBP.ICFD.FIX.ICDTCAMB.D1%%ODATE,DISP=SHR
+//         DD DSN=PEBP.ICFD.FIX.ICDTCAMC.D1%%ODATE,DISP=SHR
+//         DD DSN=PEBP.ICFD.FIX.ICDTCAMD.D1%%ODATE,DISP=SHR
+//         DD DSN=PEBP.ICFD.FIX.ICDTCAME.D1%%ODATE,DISP=SHR
+//         DD DSN=PEBP.ICFD.FIX.ICDTCAMF.D1%%ODATE,DISP=SHR
+//         DD DSN=PEBP.ICFD.FIX.ICDTCAMG.D1%%ODATE,DISP=SHR
+//         DD DSN=PEBP.ICFD.FIX.ICDTCAMH.D1%%ODATE,DISP=SHR
+//         DD DSN=PEBP.ICFD.FIX.ICDTCAMI.D1%%ODATE,DISP=SHR
+//         DD DSN=PEBP.ICFD.FIX.ICDTCAMJ.D1%%ODATE,DISP=SHR
+//SORTOUT  DD DSN=PEBP.UGFD.FIX.ICDTCAM.FILT.D1%%ODATE,
+//         DISP=(NEW,CATLG,DELETE),
+//         UNIT=3390,
+//         SPACE=(CYL,(500,250),RLSE),
+//         DCB=(RECFM=FB,LRECL=39,BLKSIZE=0,DSORG=PS)
+//SYSIN    DD *
+  SORT FIELDS=(43,4,CH,A,47,4,CH,A,53,10,CH,A,579,10,CH,A)
+  INCLUDE COND=(178,2,CH,EQ,C'10')
+  OUTREC FIELDS=(43,4,47,4,51,1,52,1,53,10,579,10,686,1,690,8)
+/*
+//**********************************************************************
+//* PASO    : UGPAGO10                                                 *
+//* PGM/UTIL: UG4CPAG0                                                 *
+//* OBJETIVO: EJECUCION DEL PROGRAMA (UG4CPAG0)                        *
+//*           LEE ACTMAE0(D) Y CONSULTA UGDTMOV Y UGDTMVR              *
+//*           GENERA ARCHIVO DE "REPORTE CUOTAS PAGADAS                *
+//**********************************************************************
+//UGPAGO10 EXEC PGM=IKJEFT1A,COND=(0,NE)
+//SYSOUT   DD SYSOUT=*
+//SYSPRINT DD SYSOUT=*
+//SYSABOUT DD SYSOUT=*
+//SYSDBOUT DD SYSOUT=*
+//SYSUDUMP DD SYSOUT=*
+//SYSTSPRT DD SYSOUT=*
+//QRLSDB2  DD SYSOUT=*
+//SYSIN    DD DUMMY
+//E1DQFILT DD DSN=PEBP.UGFD.FIX.ACTMAE0.D1%%ODATE,DISP=SHR
+//S1DQPGDB DD DSN=PEBP.UGFD.FIX.S1DQPGDB.D1%%ODATE,       
+//            DISP=(NEW,CATLG,DELETE),UNIT=3390,          
+//            SPACE=(CYL,(100,50),RLSE),                  
+//            DCB=(RECFM=FB,LRECL=109,BLKSIZE=0,DSORG=PS) 
+//S2DQCONT DD DSN=PEBP.UGFD.FIX.S2DQCONT.D1%%ODATE,       
+//            DISP=(NEW,CATLG,DELETE),UNIT=3390,          
+//            SPACE=(CYL,(50,20),RLSE),                   
+//            DCB=(RECFM=FB,LRECL=18,BLKSIZE=0,DSORG=PS)  
+//SYSTSIN  DD *
+  DSN SYSTEM(DSNP)
+  RUN PROGRAM(UG4CPAG1) PLAN(BVPUGPB) PARM('%%ODATE')
+  END
+/*
+//**********************************************************************
+//* PASO    : UGPAGO11                                                 *
+//* PGM/UTIL: ICEMAN                                                   *
+//* OBJETIVO: CRUCE CONTRATOS ICDTCAM.FILT VS S2DQCONT                *
+//*           MATCH CLAVE: ICDTCAM(1,8 + 11,10) VS S2(1,18)          *
+//*           GENERA CONTRATOS CON MATCH EN AMBOS ARCHIVOS            *
+//**********************************************************************
+//UGPAGO11 EXEC PGM=ICEMAN,COND=(0,NE)
+//SYSOUT   DD SYSOUT=*
+//SORTJNF1 DD DSN=PEBP.UGFD.FIX.ICDTCAM.FILT.D1%%ODATE,DISP=SHR
+//SORTJNF2 DD DSN=PEBP.UGFD.FIX.S2DQCONT.D1%%ODATE,DISP=SHR
+//SORTOUT  DD DSN=PEBP.UGFD.FIX.ICDTCAM.FMAE.D1%%ODATE,
+//            DISP=(NEW,CATLG,DELETE),UNIT=3390,
+//            SPACE=(CYL,(500,250),RLSE),
+//            DCB=(RECFM=FB,LRECL=39,BLKSIZE=0,DSORG=PS)
+//JNF2CNTL DD *
+  SORT FIELDS=(1,18,CH,A)
+  SUM FIELDS=NONE
+/*
+//SYSIN    DD *
+  JOINKEYS FILE=F1,FIELDS=(1,8,A,11,10,A)
+  JOINKEYS FILE=F2,FIELDS=(1,18,A)
+  JOIN UNPAIRED,F1,F2
+  REFORMAT FIELDS=(F1:1,39,?)
+  INCLUDE COND=(40,1,CH,EQ,C'B')
+  SORT FIELDS=COPY
+  OUTREC FIELDS=(1,39)
+/*
+//**********************************************************************
+//* PASO    : UGPAGO15                                                 *
+//* PGM/UTIL: UG4CPAG2                                                 *
+//* OBJETIVO: CRUCE S1DQPGDB VS ICDTCAM.FMAE Y BUSQUEDA DE SEGUROS    *
+//*           GENERA ARCHIVO FINAL DE CUOTAS PAGADAS                  *
+//**********************************************************************
+//UGPAGO15 EXEC PGM=IKJEFT1A,COND=(0,NE)
+//SYSOUT   DD SYSOUT=*
+//SYSPRINT DD SYSOUT=*
+//SYSABOUT DD SYSOUT=*
+//SYSDBOUT DD SYSOUT=*
+//SYSUDUMP DD SYSOUT=*
+//SYSTSPRT DD SYSOUT=*
+//QRLSDB2  DD SYSOUT=*
+//SYSIN    DD DUMMY
+//E1DBPAG1 DD DSN=PEBP.UGFD.FIX.S1DQPGDB.D1%%ODATE,DISP=SHR
+//E2ICTCAM DD DSN=PEBP.UGFD.FIX.ICDTCAM.FMAE.D1%%ODATE,DISP=SHR
+//S1CUOPAG DD DSN=PEBT.UGFD.FIX.CUO.PAGADAS.D1%%ODATE,
+//            DISP=(NEW,CATLG,DELETE),UNIT=3390,
+//            SPACE=(CYL,(200,100),RLSE),
+//            DCB=(RECFM=FB,LRECL=222,BLKSIZE=0,DSORG=PS)
+//SYSTSIN  DD *
+  DSN SYSTEM(DSNP)
+  RUN PROGRAM(UG4CPAG2) PLAN(BVPUGPB) PARM('%%ODATE')
+  END
+/*
+//**********************************************************************
+

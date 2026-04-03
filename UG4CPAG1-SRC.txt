@@ -1,0 +1,1395 @@
+         IDENTIFICATION DIVISION.
+        *=======================*
+         PROGRAM-ID.   UG4CPAG1.
+         AUTHOR.       RENATO YUPANQUI.
+         DATE-WRITTEN. 30 DE MARZO DEL 2026.
+         INSTALLATION. BANCO CONTINENTAL - SYSTEMS.
+        *****************************************************************
+        ** SISTEMA      : PRESTAMOS                                    **
+        ** MODULO       : PRESTAMOS                                    **
+        ** PROGRAMA     : REPORTE CUOTAS PAGADAS (OPTIMIZADO)          **
+        *****************************************************************
+        ** DESCRIPCION  :                                              **
+        ** - BASE EN UG4CPAG0                                          **
+        ** - SIN LECTURA DE DESCARGA DE SEGUROS ICDTCAM                **
+        ** - ENTRADA E1DQFILT (UGDTMAE ACTIVOS)                        **
+        ** - SALIDA 1: S1DQPGDB (SOLO CAMPOS DE DATA, SIN PALOTES)     **
+        ** - SALIDA 2: S2DQCONT (CONTRATOS UNICOS PROCESADOS)          **
+        ** - ULTIMAS 6 CUOTAS POR CONTRATO VIA RANGO SQL               **
+        *****************************************************************
+
+         ENVIRONMENT DIVISION.
+        *====================*
+         CONFIGURATION SECTION.
+         SOURCE-COMPUTER. IBM-3090.
+         OBJECT-COMPUTER. IBM-3090.
+
+         INPUT-OUTPUT SECTION.
+         FILE-CONTROL.
+              SELECT E1DQFILT          ASSIGN TO E1DQFILT
+                                                FILE STATUS IS WSS-FS-E1DQFILT.
+              SELECT S1DQPGDB          ASSIGN TO S1DQPGDB
+                                                FILE STATUS IS WSS-FS-S1DQPGDB.
+              SELECT S2DQCONT          ASSIGN TO S2DQCONT
+                                                FILE STATUS IS WSS-FS-S2DQCONT.
+
+         DATA DIVISION.
+        *=============*
+         FILE SECTION.
+
+         FD  E1DQFILT
+              RECORDING MODE F
+              LABEL RECORDS ARE STANDARD
+              BLOCK CONTAINS 0 RECORDS
+              DATA RECORD IS REG-E1DQFILT.
+         01  REG-E1DQFILT.
+              05 ENT1-CONTRATO.
+                  07 ENT1-ENTIOFI          PIC X(8).
+                  07 ENT1-CUENTA           PIC X(10).
+              05 ENT1-MONEDA              PIC X(4).
+
+         FD  S1DQPGDB
+              RECORDING MODE F
+              LABEL RECORDS ARE STANDARD
+              BLOCK CONTAINS 0 RECORDS
+              DATA RECORD IS REG-S1DQPGDB.
+         01  REG-S1DQPGDB.
+              05 S1-ENTIOFI               PIC X(8).
+              05 S1-CUENTA                PIC X(10).
+              05 S1-CUOTA                 PIC 9(3).
+              05 S1-MONEDA                PIC X(4).
+              05 S1-FEVENC                PIC X(10).
+                05 S1-FECHA-AUX-1           PIC X(10).
+                05 S1-FECHA-AUX-2           PIC X(10).
+              05 S1-CAPITAL               PIC S9(13)V99 COMP-3.
+              05 S1-INTERES               PIC S9(13)V99 COMP-3.
+              05 S1-COMISEG               PIC S9(13)V99 COMP-3.
+              05 S1-FEOPER                PIC X(10).
+              05 S1-INTCOMP               PIC S9(13)V99 COMP-3.
+              05 S1-INTMORA               PIC S9(13)V99 COMP-3.
+              05 S1-CUO-TOT               PIC S9(13)V99 COMP-3.
+              05 S1-PARCIAL               PIC S9(13)V99 COMP-3.
+              05 S1-TOTAL                 PIC S9(13)V99 COMP-3.
+
+         FD  S2DQCONT
+              RECORDING MODE F
+              LABEL RECORDS ARE STANDARD
+              BLOCK CONTAINS 0 RECORDS
+              DATA RECORD IS REG-S2DQCONT.
+         01  REG-S2DQCONT.
+              05 S2-ENTIOFI               PIC X(8).
+              05 S2-CUENTA                PIC X(10).
+
+         WORKING-STORAGE SECTION.
+        *-----------------------*
+         01  CONSTANTES.
+              05 WSC-00                   PIC X(02) VALUE '00'.
+              05 WSC-12                   PIC X(02) VALUE '12'.
+              05 WSC-16                   PIC X(02) VALUE '16'.
+              05 WSC-1                    PIC 9(01) VALUE 1.
+              05 WSC-UR9CSIM0             PIC X(08) VALUE 'UR9CSIM0'.
+
+         01  WSS-FS-E1DQFILT             PIC X(02) VALUE '00'.
+              88 WSS-FS-OK-E1DQFILT       VALUE '00'.
+              88 WSS-FS-EOF-E1DQFILT      VALUE '10'.
+
+         01  WSS-FS-S1DQPGDB             PIC X(02) VALUE '00'.
+              88 WSS-FS-OK-S1DQPGDB       VALUE '00'.
+
+         01  WSS-FS-S2DQCONT             PIC X(02) VALUE '00'.
+              88 WSS-FS-OK-S2DQCONT       VALUE '00'.
+
+         01  WSA-REG-LEIDOS-E1DQFILT     PIC 9(12) VALUE ZEROS.
+         01  WSA-REG-GRABA-S1DQPGDB      PIC 9(12) VALUE ZEROS.
+         01  WSA-REG-GRABA-S2DQCONT      PIC 9(12) VALUE ZEROS.
+
+         01  WSV-RETURN-CODE             PIC X(02) VALUE SPACES.
+         01  WSV-CODERR                  PIC X(02) VALUE SPACES.
+         01  WSV-ERR-MSG                 PIC X(80) VALUE SPACES.
+         01  WSV-SQLSTATE                PIC X(80) VALUE SPACES.
+
+         01  WS-ULT-CONTRATO-GRABADO.
+              05 WS-ULT-ENTIOFI-WR        PIC X(8) VALUE SPACES.
+              05 WS-ULT-CUENTA-WR         PIC X(10) VALUE SPACES.
+
+         01  WK-MONEDA-INPUT             PIC X(4) VALUE SPACES.
+         01  WK-FELIQ-ACT                PIC X(10) VALUE SPACES.
+         01  WK-NUMREC-ACT               PIC S9(10) COMP-3 VALUE 0.
+         01  WK-ULT-FELIQ-G              PIC X(10) VALUE SPACES.
+         01  WK-ULT-NUMREC-G             PIC S9(10) COMP-3 VALUE 0.
+
+         01  WK-RANGO-CUOTAS.
+              05 WK-MAX-CUOTA             PIC S9(10) COMP-3 VALUE 0.
+              05 WK-MIN-CUOTA             PIC S9(10) COMP-3 VALUE 1.
+
+         01  WS-FEOPER-DISPLAY           PIC X(10) VALUE SPACES.
+         01  WS-LLIURE-IND2-GRUPO        PIC X(1) VALUE SPACES.
+         01  WS-UGFAMTP3-GRUPO           PIC X(10) VALUE SPACES.
+         01  WS-ULT-UGFCPINC             PIC X(10) VALUE SPACES.
+         01  WS-ULT-TIMESTAMP            PIC X(19) VALUE SPACES.
+         01  WS-EXISTE-REC-GRUPO         PIC X VALUE 'N'.
+         01  WS-CUOTA-SALIDA             PIC 9(3) VALUE ZEROS.
+         01  WS-FEVENC-SALIDA            PIC X(10) VALUE SPACES.
+         01  WS-FECHA-AUX-1              PIC X(10) VALUE SPACES.
+         01  WS-FECHA-AUX-2              PIC X(10) VALUE SPACES.
+
+         01  WSV-CANT-MVR-REC            PIC S9(9) COMP VALUE 0.
+         01  WSV-EXISTE-IFA              PIC S9(9) COMP VALUE 0.
+         01  WS-EXISTE-MVR-QUOTA         PIC S9(4) COMP VALUE 0.
+         01  WS-INDPECO-VALOR            PIC 9 VALUE ZEROS.
+
+         01  WK-CUOT-TOT-NUM             PIC S9(13)V99 COMP-3 VALUE 0.
+         01  WK-CUOT-TOT-FIN             PIC S9(13)V99 COMP-3 VALUE 0.
+         01  WK-CUOT-TOT-MANUAL          PIC S9(13)V99 COMP-3 VALUE 0.
+         01  WK-CUOT-SEG-REC             PIC S9(13)V99 COMP-3 VALUE 0.
+         01  WK-MONT-TOT-PAG             PIC S9(13)V99 COMP-3 VALUE 0.
+         01  WK-MONT-PAR-PAG             PIC S9(13)V99 COMP-3 VALUE 0.
+         01  WK-INTCOMP-TEMP             PIC S9(13)V99 COMP-3 VALUE 0.
+         01  WK-INTMORA-TEMP             PIC S9(13)V99 COMP-3 VALUE 0.
+
+         01  WS-UR9-CALL-OK              PIC X VALUE 'S'.
+
+         01  WK-ACUMULADORES-GRUPO.
+              05 WA-IMP-TOTAL-PAGO        PIC S9(15)V99 COMP-3 VALUE 0.
+              05 WA-IMP-CAPITAL-PAG       PIC S9(15)V99 COMP-3 VALUE 0.
+              05 WA-IMP-INTERES-PAG       PIC S9(15)V99 COMP-3 VALUE 0.
+              05 WA-IMP-INTCOMP-PAG       PIC S9(15)V99 COMP-3 VALUE 0.
+              05 WA-IMP-INTMORA-PAG       PIC S9(15)V99 COMP-3 VALUE 0.
+              05 WA-IMP-INTDEINT-PAG      PIC S9(15)V99 COMP-3 VALUE 0.
+              05 WA-IMP-INTDECAP-PAG      PIC S9(15)V99 COMP-3 VALUE 0.
+              05 WA-IMP-INTDEGAS-PAG      PIC S9(15)V99 COMP-3 VALUE 0.
+              05 WA-IMP-CORCOBR-PAG       PIC S9(15)V99 COMP-3 VALUE 0.
+              05 WA-IMP-GASTOS-PAG        PIC S9(15)V99 COMP-3 VALUE 0.
+              05 WA-IMP-SEGURO-PAG        PIC S9(15)V99 COMP-3 VALUE 0.
+              05 WA-IMP-ITF-PAG           PIC S9(15)V99 COMP-3 VALUE 0.
+
+        *----------------------------------------------------------------*
+        * HOST VARIABLES DB2                                              *
+        *----------------------------------------------------------------*
+              EXEC SQL
+                    BEGIN DECLARE SECTION
+              END-EXEC.
+
+         01  HV-ENTIOFI                  PIC X(8).
+         01  HV-CUENTA                   PIC X(10).
+         01  HV-MIN-CUOTA                PIC S9(10) COMP-3.
+         01  HV-MAX-CUOTA                PIC S9(10) COMP-3.
+         01  HV-MAX-REC                  PIC S9(10) COMP-3.
+         01  HV-MAX-IFA                  PIC S9(10) COMP-3.
+
+         01  HV-SAL1-FEVENC              PIC X(10).
+         01  HV-SAL1-CUOTA               PIC S9(3) COMP-3.
+         01  HV-LLIURE-IND2              PIC X(1).
+
+         01  HV-MOV-IMPMOVI              PIC S9(15)V99 COMP-3.
+
+         01  HV-MVR-CAPINIRE             PIC S9(15)V99 COMP-3.
+         01  HV-MVR-INTINIRE             PIC S9(15)V99 COMP-3.
+         01  HV-MVR-CORINIRE             PIC S9(15)V99 COMP-3.
+         01  HV-MVR-GASINIRE             PIC S9(15)V99 COMP-3.
+         01  HV-MVR-INTDECAP             PIC S9(15)V99 COMP-3.
+         01  HV-MVR-INTECAPP             PIC S9(15)V99 COMP-3.
+         01  HV-MVR-INTDEINT             PIC S9(15)V99 COMP-3.
+         01  HV-MVR-INTDEGAS             PIC S9(15)V99 COMP-3.
+         01  HV-MVR-ITF                  PIC S9(15)V99 COMP-3.
+         01  HV-MVR-FEVALOR              PIC X(10).
+         01  HV-MVR-FEVALOR-IND          PIC S9(4) COMP VALUE 0.
+
+         01  HV-UGIMPORT                 PIC S9(15)V99 COMP-3.
+         01  HV-UGINTAMO                 PIC S9(15)V99 COMP-3.
+         01  HV-UGICOMIS                 PIC S9(15)V99 COMP-3.
+         01  HV-LLIURE_IMP2              PIC S9(15)V99 COMP-3.
+         01  HV-LLIURE_IND2              PIC X(1).
+         01  HV-UGFAMTP3                 PIC X(10).
+         01  HV-UGFCPINC                 PIC X(10).
+         01  HV-TIMESTAMP                PIC X(19).
+         01  HV-IFA-LLIURE_DAT1          PIC X(10).
+         01  HV-IFA-LLIURE_DAT1-IND      PIC S9(4) COMP VALUE 0.
+
+         01  HV-INDPECO                  PIC S9(4) COMP.
+         01  HV-REC-FELIQ                PIC X(10).
+         01  HV-REC-FEULPROV             PIC X(10).
+         01  HV-REC-CAPRECRE             PIC S9(15)V99 COMP-3.
+         01  HV-REC-INTRECRE             PIC S9(15)V99 COMP-3.
+         01  HV-REC-CORRECRE             PIC S9(15)V99 COMP-3.
+         01  HV-REC-GASRECRE             PIC S9(15)V99 COMP-3.
+         01  HV-REC-COMRECRE             PIC S9(15)V99 COMP-3.
+
+         01  HV-REC-FELIQ-IND            PIC S9(4) COMP VALUE 0.
+         01  HV-REC-CAPRECRE-IND         PIC S9(4) COMP VALUE 0.
+         01  HV-REC-INTRECRE-IND         PIC S9(4) COMP VALUE 0.
+         01  HV-REC-CORRECRE-IND         PIC S9(4) COMP VALUE 0.
+         01  HV-REC-GASRECRE-IND         PIC S9(4) COMP VALUE 0.
+         01  HV-MVR-INTDECAP-IND2        PIC S9(4) COMP VALUE 0.
+         01  HV-MVR-INTECAPP-IND2        PIC S9(4) COMP VALUE 0.
+         01  HV-MVR-ITF-IND2             PIC S9(4) COMP VALUE 0.
+
+              EXEC SQL
+                    END DECLARE SECTION
+              END-EXEC.
+
+              EXEC SQL INCLUDE SQLCA END-EXEC.
+              EXEC SQL INCLUDE UGGTMAE END-EXEC.
+              EXEC SQL INCLUDE UGTCMAE END-EXEC.
+              EXEC SQL INCLUDE UGGTDRB END-EXEC.
+              EXEC SQL INCLUDE UGTCDRB END-EXEC.
+              EXEC SQL INCLUDE UGGTREC END-EXEC.
+              EXEC SQL INCLUDE UGTCREC END-EXEC.
+
+              EXEC SQL
+                 DECLARE CUR_Z0_UNICO CURSOR FOR
+                    SELECT FELIQ, NUMREC
+                      FROM UGDTREC
+                     WHERE ENTIOFI = :HV-ENTIOFI
+                        AND CUENTA  = :HV-CUENTA
+                        AND NUMREC BETWEEN :HV-MIN-CUOTA AND :HV-MAX-CUOTA
+                        AND (CAPRECRE <> 0
+                          OR INTRECRE <> 0
+                          OR CORRECRE <> 0
+                          OR GASRECRE <> 0
+                          OR COMRECRE <> 0)
+                     GROUP BY FELIQ, NUMREC
+                     ORDER BY NUMREC, FELIQ
+              END-EXEC.
+
+              EXEC SQL
+                 DECLARE CUR_UGDTREC_GRUPO CURSOR FOR
+                    SELECT INDPECO, FELIQ, FEULPROV
+                      FROM UGDTREC
+                     WHERE ENTIOFI = :HV-ENTIOFI
+                        AND CUENTA  = :HV-CUENTA
+                        AND FELIQ   = :WK-ULT-FELIQ-G
+                        AND NUMREC  = :WK-ULT-NUMREC-G
+                     FETCH FIRST 1 ROW ONLY
+              END-EXEC.
+
+              EXEC SQL
+                 DECLARE CUR_MVR_DETALLE CURSOR FOR
+                    SELECT CAPINIRE,INTINIRE,CORINIRE,GASINIRE,INTDECAP,
+                             INTECAPP,INTDEINT,INTDEGAS,IMPTO_ITF,FEVALOR
+                      FROM UGDTMVR
+                     WHERE ENTIOFI = :HV-ENTIOFI
+                        AND CUENTA  = :HV-CUENTA
+                        AND FELIQ   = :WK-ULT-FELIQ-G
+                        AND NUMREC  = :WK-ULT-NUMREC-G
+                        AND INDRETRO <> 'S'
+              END-EXEC.
+
+              EXEC SQL
+                 DECLARE CUR_S_UGDTIFA CURSOR FOR
+                    SELECT UGFVNNOU,
+                             UGNREBSU,
+                             UGIMPORT,
+                             UGINTAMO,
+                             UGICOMIS,
+                             LLIURE_IMP2,
+                             LLIURE_IND2,
+                             UGFAMTP3,
+                                      UGFCPINC,
+                                      TIMESTAMP
+                      FROM UGDTIFA
+                     WHERE ENTIOFI = :HV-ENTIOFI
+                        AND CUENTA  = :HV-CUENTA
+                        AND UGNREBSU BETWEEN :HV-MIN-CUOTA AND :HV-MAX-CUOTA
+                        AND (UGTINCID = 'A' OR UGTINCID = 'T')
+                        AND UGYINDIF = 0
+                        AND UGNREBSU <> 0
+                            ORDER BY UGNREBSU, UGFVNNOU,
+                                        UGFCPINC DESC, TIMESTAMP DESC
+              END-EXEC.
+
+              EXEC SQL
+                 DECLARE CUR_MOV_SS CURSOR FOR
+                    SELECT IMPMOVI
+                      FROM UGDTMOV
+                     WHERE ENTIOFI = :HV-ENTIOFI
+                        AND CUENTA  = :HV-CUENTA
+                        AND FELIQ   = :WK-ULT-FELIQ-G
+                        AND CLACON  = 'SS'
+                        AND INDRETRO <> 'S'
+              END-EXEC.
+
+         01  UGWCCRON-AREA.
+              COPY UGWCCRON.
+
+         LINKAGE SECTION.
+         01  PARM-AREA.
+              05 PARM-LENGTH              PIC S9(4) COMP.
+              05 PARM-STRING              PIC X(19).
+
+         PROCEDURE DIVISION USING PARM-AREA.
+
+         000000-CONTROL.
+              PERFORM 100000-INICIO
+              PERFORM 200000-PROCESO UNTIL WSS-FS-EOF-E1DQFILT
+              PERFORM 300000-FINAL
+              .
+
+         100000-INICIO.
+              PERFORM 999000-ABRIR-ARCHIVOS
+              PERFORM 999100-LEE-ARCHIVO-E1DQFILT
+
+              IF WSS-FS-EOF-E1DQFILT
+                  MOVE WSC-12 TO WSV-RETURN-CODE
+                  MOVE 'NO EXISTEN DATOS EN E1DQFILT' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+              .
+
+         200000-PROCESO.
+             PERFORM 200100-VALIDAR-LECTURA
+             PERFORM 200200-PROCESAR-CONTRATO
+             PERFORM 200900-LEER-SIGUIENTE
+              .
+
+        *---------------------------------------------------------------*
+        * 200100-VALIDAR-LECTURA                                        *
+        *---------------------------------------------------------------*
+         200100-VALIDAR-LECTURA.
+             IF NOT WSS-FS-OK-E1DQFILT AND NOT WSS-FS-EOF-E1DQFILT
+                 MOVE 'ERROR READ E1DQFILT' TO WSV-ERR-MSG
+                 PERFORM 999910-TERMINACION-ANORMAL
+             END-IF
+             .
+
+        *---------------------------------------------------------------*
+        * 200200-PROCESAR-CONTRATO                                      *
+        *---------------------------------------------------------------*
+         200200-PROCESAR-CONTRATO.
+             PERFORM 205000-PREPARAR-CLAVE
+             PERFORM 205200-CALCULAR-RANGO-6-CUOTAS
+             IF WK-MAX-CUOTA > 0
+                 PERFORM 200300-PROCESAR-FLUJO-Z0
+                 PERFORM 200400-PROCESAR-FLUJO-IFA
+             END-IF
+             .
+
+        *---------------------------------------------------------------*
+        * 200300-PROCESAR-FLUJO-Z0                                      *
+        *---------------------------------------------------------------*
+         200300-PROCESAR-FLUJO-Z0.
+             EXEC SQL
+                OPEN CUR_Z0_UNICO
+             END-EXEC
+             IF SQLCODE NOT = 0
+                 MOVE 'CUR_Z0_UNICO OPEN' TO WSV-ERR-MSG
+                 PERFORM 999910-TERMINACION-ANORMAL
+             END-IF
+
+             PERFORM 210010-PROCESAR-Z0-UNICO
+
+             EXEC SQL
+                CLOSE CUR_Z0_UNICO
+             END-EXEC
+             .
+
+        *---------------------------------------------------------------*
+        * 200400-PROCESAR-FLUJO-IFA                                     *
+        *---------------------------------------------------------------*
+         200400-PROCESAR-FLUJO-IFA.
+             EXEC SQL
+                OPEN CUR_S_UGDTIFA
+             END-EXEC
+             IF SQLCODE NOT = 0
+                 MOVE 'CUR_S_UGDTIFA OPEN' TO WSV-ERR-MSG
+                 PERFORM 999910-TERMINACION-ANORMAL
+             END-IF
+
+             PERFORM 210025-PROCESAR-S-UGDTIFA
+
+             EXEC SQL
+                CLOSE CUR_S_UGDTIFA
+             END-EXEC
+             .
+
+        *---------------------------------------------------------------*
+        * 200900-LEER-SIGUIENTE                                         *
+        *---------------------------------------------------------------*
+         200900-LEER-SIGUIENTE.
+             PERFORM 999100-LEE-ARCHIVO-E1DQFILT
+             .
+
+         205000-PREPARAR-CLAVE.
+              MOVE ENT1-ENTIOFI TO HV-ENTIOFI
+              MOVE ENT1-CUENTA  TO HV-CUENTA
+              MOVE ENT1-MONEDA  TO WK-MONEDA-INPUT
+                PERFORM ACCEDE-UGDTMAE
+              .
+
+         205200-CALCULAR-RANGO-6-CUOTAS.
+              MOVE 0 TO HV-MAX-REC
+              MOVE 0 TO HV-MAX-IFA
+              MOVE 0 TO WK-MAX-CUOTA
+              MOVE 1 TO WK-MIN-CUOTA
+
+              EXEC SQL
+                 SELECT COALESCE(MAX(NUMREC),0)
+                    INTO :HV-MAX-REC
+                    FROM UGDTREC
+                  WHERE ENTIOFI = :HV-ENTIOFI
+                     AND CUENTA  = :HV-CUENTA
+                     AND (CAPRECRE <> 0
+                        OR INTRECRE <> 0
+                        OR CORRECRE <> 0
+                        OR GASRECRE <> 0
+                        OR COMRECRE <> 0)
+              END-EXEC
+
+              IF SQLCODE NOT = 0
+                  MOVE 'MAX NUMREC UGDTREC' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+
+              EXEC SQL
+                 SELECT COALESCE(MAX(UGNREBSU),0)
+                    INTO :HV-MAX-IFA
+                    FROM UGDTIFA
+                  WHERE ENTIOFI = :HV-ENTIOFI
+                     AND CUENTA  = :HV-CUENTA
+                     AND (UGTINCID = 'A' OR UGTINCID = 'T')
+                     AND UGYINDIF = 0
+              END-EXEC
+
+              IF SQLCODE NOT = 0
+                  MOVE 'MAX UGNREBSU UGDTIFA' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+
+              IF HV-MAX-REC >= HV-MAX-IFA
+                  MOVE HV-MAX-REC TO WK-MAX-CUOTA
+              ELSE
+                  MOVE HV-MAX-IFA TO WK-MAX-CUOTA
+              END-IF
+
+              IF WK-MAX-CUOTA > 6
+                  COMPUTE WK-MIN-CUOTA = WK-MAX-CUOTA - 5
+              ELSE
+                  MOVE 1 TO WK-MIN-CUOTA
+              END-IF
+
+              MOVE WK-MIN-CUOTA TO HV-MIN-CUOTA
+              MOVE WK-MAX-CUOTA TO HV-MAX-CUOTA
+              .
+
+         210010-PROCESAR-Z0-UNICO.
+              MOVE SPACES TO WK-ULT-FELIQ-G
+              MOVE 0 TO WK-ULT-NUMREC-G
+
+              PERFORM UNTIL SQLCODE NOT = 0
+                  PERFORM 210400-RESET-ACUMULOS
+                  EXEC SQL
+                     FETCH CUR_Z0_UNICO INTO :WK-FELIQ-ACT,
+                                                     :WK-NUMREC-ACT
+                  END-EXEC
+
+                  IF SQLCODE = 0
+                      IF WK-ULT-FELIQ-G NOT = WK-FELIQ-ACT
+                          OR WK-ULT-NUMREC-G NOT = WK-NUMREC-ACT
+                          MOVE WK-FELIQ-ACT TO WK-ULT-FELIQ-G
+                          MOVE WK-NUMREC-ACT TO WK-ULT-NUMREC-G
+
+                          PERFORM 212135-CONSOLIDAR-Z0-MVR
+
+                          MOVE 0 TO WSV-EXISTE-IFA
+                          EXEC SQL
+                             SELECT COUNT(*)
+                                INTO :WSV-EXISTE-IFA
+                                FROM UGDTIFA
+                              WHERE ENTIOFI = :HV-ENTIOFI
+                                 AND CUENTA  = :HV-CUENTA
+                                 AND UGFVNNOU = :WK-FELIQ-ACT
+                                 AND UGNREBSU = :WK-NUMREC-ACT
+                                 AND (UGTINCID = 'A' OR UGTINCID = 'T')
+                                 AND UGYINDIF = 0
+                          END-EXEC
+
+                          IF WSV-EXISTE-IFA = 0
+                              PERFORM 210850-EMITIR-REGISTRO-FINAL
+                          END-IF
+                      END-IF
+                  END-IF
+              END-PERFORM
+
+              IF SQLCODE NOT = 100 AND SQLCODE NOT = 0
+                  MOVE 'CUR_Z0_UNICO FETCH' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+              .
+
+         212135-CONSOLIDAR-Z0-MVR.
+              INITIALIZE WK-ACUMULADORES-GRUPO
+              PERFORM 210849-OBTENER-DATA-UGDTREC
+
+              EXEC SQL
+                 SELECT MAX(FELIQ),
+                          SUM(CAPRECRE),
+                          SUM(INTRECRE),
+                          SUM(CORRECRE),
+                          SUM(GASRECRE)
+                    INTO :WS-FEOPER-DISPLAY :HV-REC-FELIQ-IND,
+                          :HV-REC-CAPRECRE :HV-REC-CAPRECRE-IND,
+                          :HV-REC-INTRECRE :HV-REC-INTRECRE-IND,
+                          :HV-REC-CORRECRE :HV-REC-CORRECRE-IND,
+                          :HV-REC-GASRECRE :HV-REC-GASRECRE-IND
+                    FROM UGDTREC
+                  WHERE ENTIOFI = :HV-ENTIOFI
+                     AND CUENTA  = :HV-CUENTA
+                     AND FELIQ   = :WK-FELIQ-ACT
+                     AND NUMREC  = :WK-NUMREC-ACT
+              END-EXEC
+
+              IF SQLCODE NOT = 0
+                  MOVE 'UGDTREC SELECT Z0' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+
+              IF HV-REC-CAPRECRE-IND < 0
+                  MOVE 0 TO HV-REC-CAPRECRE
+              END-IF
+              IF HV-REC-INTRECRE-IND < 0
+                  MOVE 0 TO HV-REC-INTRECRE
+              END-IF
+              IF HV-REC-CORRECRE-IND < 0
+                  MOVE 0 TO HV-REC-CORRECRE
+              END-IF
+              IF HV-REC-GASRECRE-IND < 0
+                  MOVE 0 TO HV-REC-GASRECRE
+              END-IF
+
+              ADD HV-REC-CAPRECRE TO WA-IMP-CAPITAL-PAG
+              ADD HV-REC-INTRECRE TO WA-IMP-INTERES-PAG
+              ADD HV-REC-CORRECRE TO WA-IMP-CORCOBR-PAG
+              ADD HV-REC-GASRECRE TO WA-IMP-GASTOS-PAG
+
+              EXEC SQL
+                 SELECT COUNT(*),
+                          SUM(INTDECAP),
+                          SUM(INTECAPP),
+                          SUM(IMPTO_ITF)
+                    INTO :WSV-CANT-MVR-REC,
+                          :HV-MVR-INTDECAP :HV-MVR-INTDECAP-IND2,
+                          :HV-MVR-INTECAPP :HV-MVR-INTECAPP-IND2,
+                          :HV-MVR-ITF      :HV-MVR-ITF-IND2
+                    FROM UGDTMVR
+                  WHERE ENTIOFI = :HV-ENTIOFI
+                     AND CUENTA  = :HV-CUENTA
+                     AND FELIQ   = :WK-FELIQ-ACT
+                     AND NUMREC  = :WK-NUMREC-ACT
+                     AND INDRETRO <> 'S'
+              END-EXEC
+
+              IF SQLCODE NOT = 0
+                  MOVE 'UGDTMVR SELECT Z0' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+
+              MOVE WSV-CANT-MVR-REC TO WS-EXISTE-MVR-QUOTA
+
+              IF HV-MVR-INTDECAP-IND2 < 0
+                  MOVE 0 TO HV-MVR-INTDECAP
+              END-IF
+              IF HV-MVR-INTECAPP-IND2 < 0
+                  MOVE 0 TO HV-MVR-INTECAPP
+              END-IF
+              IF HV-MVR-ITF-IND2 < 0
+                  MOVE 0 TO HV-MVR-ITF
+              END-IF
+
+              IF WSV-CANT-MVR-REC > 0
+                  ADD HV-MVR-INTDECAP TO WA-IMP-INTCOMP-PAG
+                  ADD HV-MVR-INTECAPP TO WA-IMP-INTMORA-PAG
+                  ADD HV-MVR-ITF      TO WA-IMP-ITF-PAG
+              END-IF
+
+              MOVE 0 TO WA-IMP-SEGURO-PAG
+              .
+
+         210025-PROCESAR-S-UGDTIFA.
+              MOVE SPACES TO WK-ULT-FELIQ-G
+              MOVE 0 TO WK-ULT-NUMREC-G
+              INITIALIZE WK-ACUMULADORES-GRUPO
+                PERFORM 210026-INICIALIZAR-CONTROL-IFA
+
+              PERFORM UNTIL SQLCODE NOT = 0
+                  EXEC SQL
+                     FETCH CUR_S_UGDTIFA
+                        INTO :WK-FELIQ-ACT,
+                              :WK-NUMREC-ACT,
+                              :HV-UGIMPORT,
+                              :HV-UGINTAMO,
+                              :HV-UGICOMIS,
+                              :HV-LLIURE_IMP2,
+                              :HV-LLIURE_IND2,
+                              :HV-UGFAMTP3,
+                                        :HV-UGFCPINC,
+                                        :HV-TIMESTAMP
+                  END-EXEC
+
+                  IF SQLCODE = 0
+                      IF WK-ULT-FELIQ-G = SPACES
+                          OR WK-ULT-FELIQ-G NOT = WK-FELIQ-ACT
+                          OR WK-ULT-NUMREC-G NOT = WK-NUMREC-ACT
+
+                          IF WK-ULT-FELIQ-G NOT = SPACES
+                              PERFORM EMITIR-GRUPO-UGDTIFA
+                          END-IF
+
+                          MOVE WK-FELIQ-ACT TO WK-ULT-FELIQ-G
+                          MOVE WK-NUMREC-ACT TO WK-ULT-NUMREC-G
+                          INITIALIZE WK-ACUMULADORES-GRUPO
+                          PERFORM 210027-ACTUALIZAR-ULTIMO-IFA
+                      END-IF
+
+                      ADD HV-UGIMPORT    TO WA-IMP-CAPITAL-PAG
+                      ADD HV-UGINTAMO    TO WA-IMP-INTERES-PAG
+                      ADD HV-UGICOMIS    TO WA-IMP-GASTOS-PAG
+                      ADD HV-LLIURE_IMP2 TO WA-IMP-CORCOBR-PAG
+                      MOVE 0 TO WA-IMP-SEGURO-PAG
+
+                      PERFORM 210028-EVALUAR-ULTIMO-IFA
+                  END-IF
+              END-PERFORM
+
+              IF SQLCODE = 100
+                  IF WK-ULT-FELIQ-G NOT = SPACES
+                      PERFORM EMITIR-GRUPO-UGDTIFA
+                  END-IF
+              ELSE
+                  MOVE 'CUR_S_UGDTIFA FETCH' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+              .
+
+         210026-INICIALIZAR-CONTROL-IFA.
+              MOVE SPACES TO WS-LLIURE-IND2-GRUPO
+              MOVE SPACES TO WS-UGFAMTP3-GRUPO
+              MOVE SPACES TO WS-ULT-UGFCPINC
+              MOVE SPACES TO WS-ULT-TIMESTAMP
+              .
+
+         210027-ACTUALIZAR-ULTIMO-IFA.
+              MOVE HV-UGFCPINC TO WS-ULT-UGFCPINC
+              MOVE HV-TIMESTAMP TO WS-ULT-TIMESTAMP
+              MOVE HV-LLIURE_IND2 TO WS-LLIURE-IND2-GRUPO
+              MOVE HV-UGFAMTP3 TO WS-UGFAMTP3-GRUPO
+              .
+
+         210028-EVALUAR-ULTIMO-IFA.
+              IF HV-UGFCPINC > WS-ULT-UGFCPINC
+                  PERFORM 210027-ACTUALIZAR-ULTIMO-IFA
+              ELSE
+                  IF HV-UGFCPINC = WS-ULT-UGFCPINC
+                     IF HV-TIMESTAMP > WS-ULT-TIMESTAMP
+                         PERFORM 210027-ACTUALIZAR-ULTIMO-IFA
+                     END-IF
+                  END-IF
+              END-IF
+              .
+
+         EMITIR-GRUPO-UGDTIFA.
+              MOVE 0 TO WS-EXISTE-MVR-QUOTA
+              EXEC SQL
+                 SELECT COUNT(*)
+                    INTO :WS-EXISTE-MVR-QUOTA
+                    FROM UGDTMVR
+                  WHERE ENTIOFI = :HV-ENTIOFI
+                     AND CUENTA  = :HV-CUENTA
+                     AND FELIQ   = :WK-ULT-FELIQ-G
+                     AND NUMREC  = :WK-ULT-NUMREC-G
+                     AND INDRETRO <> 'S'
+              END-EXEC
+
+              IF WS-EXISTE-MVR-QUOTA > 0
+                  EXEC SQL
+                     OPEN CUR_MVR_DETALLE
+                  END-EXEC
+                  IF SQLCODE NOT = 0
+                      MOVE 'CUR_MVR_DETALLE OPEN' TO WSV-ERR-MSG
+                      PERFORM 999910-TERMINACION-ANORMAL
+                  END-IF
+
+                  PERFORM UNTIL SQLCODE NOT = 0
+                      EXEC SQL
+                         FETCH CUR_MVR_DETALLE INTO
+                              :HV-MVR-CAPINIRE,
+                              :HV-MVR-INTINIRE,
+                              :HV-MVR-CORINIRE,
+                              :HV-MVR-GASINIRE,
+                              :HV-MVR-INTDECAP,
+                              :HV-MVR-INTECAPP,
+                              :HV-MVR-INTDEINT,
+                              :HV-MVR-INTDEGAS,
+                              :HV-MVR-ITF,
+                              :HV-MVR-FEVALOR
+                      END-EXEC
+
+                      IF SQLCODE = 0
+                          ADD HV-MVR-CAPINIRE TO WA-IMP-CAPITAL-PAG
+                          ADD HV-MVR-INTINIRE TO WA-IMP-INTERES-PAG
+                          ADD HV-MVR-CORINIRE TO WA-IMP-CORCOBR-PAG
+                          ADD HV-MVR-GASINIRE TO WA-IMP-GASTOS-PAG
+                          ADD HV-MVR-INTDECAP TO WA-IMP-INTCOMP-PAG
+                          ADD HV-MVR-INTECAPP TO WA-IMP-INTMORA-PAG
+                          ADD HV-MVR-INTDEINT TO WA-IMP-INTDEINT-PAG
+                          ADD HV-MVR-INTDEGAS TO WA-IMP-INTDEGAS-PAG
+                          ADD HV-MVR-ITF      TO WA-IMP-ITF-PAG
+                      END-IF
+                  END-PERFORM
+
+                  EXEC SQL
+                     CLOSE CUR_MVR_DETALLE
+                  END-EXEC
+              END-IF
+
+              MOVE SPACES TO WS-FEOPER-DISPLAY
+              MOVE -1 TO HV-IFA-LLIURE_DAT1-IND
+              MOVE -1 TO HV-MVR-FEVALOR-IND
+              PERFORM 215200-OBTENER-MAX-LLIURE-DAT1
+              IF WS-EXISTE-MVR-QUOTA > 0
+                  PERFORM 215210-OBTENER-MAX-FEVALOR-MVR
+              END-IF
+              PERFORM 215220-DETERMINAR-FEOPER
+
+              PERFORM 210849-OBTENER-DATA-UGDTREC
+
+              COMPUTE WA-IMP-TOTAL-PAGO = WA-IMP-CAPITAL-PAG
+                                                 + WA-IMP-INTERES-PAG
+                                                 + WA-IMP-CORCOBR-PAG
+                                                 + WA-IMP-GASTOS-PAG
+                                                 + WA-IMP-INTCOMP-PAG
+                                                 + WA-IMP-INTMORA-PAG
+                                                 + WA-IMP-INTDEINT-PAG
+                                                 + WA-IMP-INTDEGAS-PAG
+
+              IF WA-IMP-TOTAL-PAGO > 0
+                  MOVE WK-ULT-NUMREC-G TO WS-CUOTA-SALIDA
+                  MOVE WK-ULT-FELIQ-G  TO WS-FEVENC-SALIDA
+                  PERFORM 219100-ASIGNAR-FECHAS-AUX-IFA
+                  PERFORM 219000-CARGAR-REGISTRO-S1
+                  PERFORM 210875-DET-PARCIAL-TOTAL
+                  PERFORM 220100-GRABAR-DATOS
+              END-IF
+              .
+
+         215200-OBTENER-MAX-LLIURE-DAT1.
+              EXEC SQL
+                 SELECT MAX(LLIURE_DAT1)
+                   INTO :HV-IFA-LLIURE_DAT1 :HV-IFA-LLIURE_DAT1-IND
+                   FROM UGDTIFA
+                  WHERE ENTIOFI = :HV-ENTIOFI
+                    AND CUENTA  = :HV-CUENTA
+                    AND UGFVNNOU = :WK-ULT-FELIQ-G
+                    AND UGNREBSU = :WK-ULT-NUMREC-G
+                    AND (UGTINCID = 'A' OR UGTINCID = 'T')
+                    AND UGYINDIF = 0
+              END-EXEC
+
+              IF SQLCODE NOT = 0
+                  MOVE 'UGDTIFA MAX LLIURE_DAT1' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+              .
+
+         215210-OBTENER-MAX-FEVALOR-MVR.
+              EXEC SQL
+                 SELECT MAX(FEVALOR)
+                   INTO :HV-MVR-FEVALOR :HV-MVR-FEVALOR-IND
+                   FROM UGDTMVR
+                  WHERE ENTIOFI = :HV-ENTIOFI
+                    AND CUENTA  = :HV-CUENTA
+                    AND FELIQ   = :WK-ULT-FELIQ-G
+                    AND NUMREC  = :WK-ULT-NUMREC-G
+                    AND INDRETRO <> 'S'
+              END-EXEC
+
+              IF SQLCODE NOT = 0
+                  MOVE 'UGDTMVR MAX FEVALOR' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+              .
+
+         215220-DETERMINAR-FEOPER.
+              IF WS-EXISTE-MVR-QUOTA > 0
+                  IF HV-IFA-LLIURE_DAT1-IND >= 0
+                     AND HV-MVR-FEVALOR-IND >= 0
+                      IF HV-IFA-LLIURE_DAT1 > HV-MVR-FEVALOR
+                          MOVE HV-IFA-LLIURE_DAT1 TO WS-FEOPER-DISPLAY
+                      ELSE
+                          MOVE HV-MVR-FEVALOR TO WS-FEOPER-DISPLAY
+                      END-IF
+                  ELSE
+                      IF HV-IFA-LLIURE_DAT1-IND >= 0
+                          MOVE HV-IFA-LLIURE_DAT1 TO WS-FEOPER-DISPLAY
+                      ELSE
+                          IF HV-MVR-FEVALOR-IND >= 0
+                              MOVE HV-MVR-FEVALOR TO WS-FEOPER-DISPLAY
+                          ELSE
+                              MOVE SPACES TO WS-FEOPER-DISPLAY
+                          END-IF
+                      END-IF
+                  END-IF
+              ELSE
+                  IF HV-IFA-LLIURE_DAT1-IND >= 0
+                      MOVE HV-IFA-LLIURE_DAT1 TO WS-FEOPER-DISPLAY
+                  ELSE
+                      MOVE SPACES TO WS-FEOPER-DISPLAY
+                  END-IF
+              END-IF
+
+              IF WS-FEOPER-DISPLAY = SPACES
+                 OR WS-FEOPER-DISPLAY = '0001-01-01'
+                 OR WS-FEOPER-DISPLAY = LOW-VALUES
+                  MOVE WK-ULT-FELIQ-G TO WS-FEOPER-DISPLAY
+              END-IF
+              .
+
+         210875-DET-PARCIAL-TOTAL.
+              MOVE ZEROS TO S1-PARCIAL
+              MOVE ZEROS TO S1-TOTAL
+
+              IF WS-EXISTE-MVR-QUOTA > 0
+                  IF WS-INDPECO-VALOR = 0
+                      MOVE WA-IMP-TOTAL-PAGO TO S1-TOTAL
+                  ELSE
+                      MOVE WA-IMP-TOTAL-PAGO TO S1-PARCIAL
+                  END-IF
+              ELSE
+                  IF WS-LLIURE-IND2-GRUPO = 'T'
+                      MOVE WA-IMP-TOTAL-PAGO TO S1-TOTAL
+                  ELSE
+                      MOVE WA-IMP-TOTAL-PAGO TO S1-PARCIAL
+                  END-IF
+              END-IF
+              .
+
+         210850-EMITIR-REGISTRO-FINAL.
+              COMPUTE WA-IMP-TOTAL-PAGO = WA-IMP-CAPITAL-PAG
+                                                 + WA-IMP-INTERES-PAG
+                                                 + WA-IMP-INTCOMP-PAG
+                                                 + WA-IMP-INTMORA-PAG
+                                                 + WA-IMP-INTDEINT-PAG
+                                                 + WA-IMP-INTDECAP-PAG
+                                                 + WA-IMP-INTDEGAS-PAG
+                                                 + WA-IMP-CORCOBR-PAG
+                                                 + WA-IMP-GASTOS-PAG
+
+              IF WA-IMP-TOTAL-PAGO > 0
+                  EXEC SQL
+                     SELECT MAX(FEVALOR)
+                       INTO :HV-MVR-FEVALOR :HV-MVR-FEVALOR-IND
+                       FROM UGDTMVR
+                      WHERE ENTIOFI = :HV-ENTIOFI
+                        AND CUENTA  = :HV-CUENTA
+                        AND FELIQ   = :WK-FELIQ-ACT
+                        AND NUMREC  = :WK-NUMREC-ACT
+                        AND INDRETRO <> 'S'
+                  END-EXEC
+
+                  IF SQLCODE NOT = 0
+                      MOVE 'UGDTMVR MAX FEVALOR' TO WSV-ERR-MSG
+                      PERFORM 999910-TERMINACION-ANORMAL
+                  END-IF
+
+                  IF HV-MVR-FEVALOR-IND < 0
+                      MOVE SPACES TO HV-MVR-FEVALOR
+                  END-IF
+
+                  IF HV-MVR-FEVALOR = SPACES
+                     OR HV-MVR-FEVALOR = '0001-01-01'
+                      MOVE WK-FELIQ-ACT TO WS-FEOPER-DISPLAY
+                  ELSE
+                      MOVE HV-MVR-FEVALOR TO WS-FEOPER-DISPLAY
+                  END-IF
+
+                  MOVE SPACES TO WS-LLIURE-IND2-GRUPO
+                  MOVE WK-NUMREC-ACT TO WS-CUOTA-SALIDA
+                  MOVE WK-FELIQ-ACT  TO WS-FEVENC-SALIDA
+                  PERFORM 219110-ASIGNAR-FECHAS-AUX-REC
+                  PERFORM 219000-CARGAR-REGISTRO-S1
+                  PERFORM 210875-DET-PARCIAL-TOTAL
+                  PERFORM 220100-GRABAR-DATOS
+              END-IF
+              .
+
+         219100-ASIGNAR-FECHAS-AUX-IFA.
+              IF WS-EXISTE-REC-GRUPO = 'S'
+                  MOVE HV-REC-FELIQ   TO WS-FECHA-AUX-1
+                  MOVE HV-REC-FEULPROV TO WS-FECHA-AUX-2
+              ELSE
+                  MOVE WK-ULT-FELIQ-G   TO WS-FECHA-AUX-1
+                  MOVE WS-UGFAMTP3-GRUPO TO WS-FECHA-AUX-2
+              END-IF
+              .
+
+         219110-ASIGNAR-FECHAS-AUX-REC.
+              MOVE HV-REC-FELIQ    TO WS-FECHA-AUX-1
+              MOVE HV-REC-FEULPROV TO WS-FECHA-AUX-2
+              .
+
+         219000-CARGAR-REGISTRO-S1.
+              INITIALIZE REG-S1DQPGDB
+              MOVE ENT1-ENTIOFI       TO S1-ENTIOFI
+              MOVE ENT1-CUENTA        TO S1-CUENTA
+              MOVE WS-CUOTA-SALIDA    TO S1-CUOTA
+              MOVE WK-MONEDA-INPUT    TO S1-MONEDA
+              MOVE WS-FEVENC-SALIDA   TO S1-FEVENC
+              MOVE WS-FECHA-AUX-1     TO S1-FECHA-AUX-1
+              MOVE WS-FECHA-AUX-2     TO S1-FECHA-AUX-2
+              MOVE WS-FEOPER-DISPLAY  TO S1-FEOPER
+              MOVE WA-IMP-CAPITAL-PAG TO S1-CAPITAL
+              MOVE WA-IMP-INTERES-PAG TO S1-INTERES
+              COMPUTE S1-COMISEG = WA-IMP-GASTOS-PAG + WA-IMP-CORCOBR-PAG
+              MOVE WA-IMP-INTCOMP-PAG TO S1-INTCOMP
+              MOVE WA-IMP-INTMORA-PAG TO S1-INTMORA
+              .
+
+         210849-OBTENER-DATA-UGDTREC.
+              MOVE 0 TO WS-INDPECO-VALOR
+              MOVE 'N' TO WS-EXISTE-REC-GRUPO
+              MOVE SPACES TO HV-REC-FELIQ
+              MOVE SPACES TO HV-REC-FEULPROV
+
+              EXEC SQL
+                 SELECT INDPECO,
+                        FELIQ,
+                        FEULPROV
+                   INTO :HV-INDPECO,
+                        :HV-REC-FELIQ,
+                        :HV-REC-FEULPROV
+                   FROM UGDTREC
+                  WHERE ENTIOFI = :HV-ENTIOFI
+                    AND CUENTA  = :HV-CUENTA
+                    AND FELIQ   = :WK-ULT-FELIQ-G
+                    AND NUMREC  = :WK-ULT-NUMREC-G
+                  FETCH FIRST 1 ROW ONLY
+              END-EXEC
+
+              IF SQLCODE = 0
+                  MOVE HV-INDPECO TO WS-INDPECO-VALOR
+                  MOVE 'S' TO WS-EXISTE-REC-GRUPO
+              ELSE
+                  IF SQLCODE = 100
+                      MOVE 0 TO WS-INDPECO-VALOR
+                      MOVE SPACES TO HV-REC-FELIQ
+                      MOVE SPACES TO HV-REC-FEULPROV
+                      MOVE 'N' TO WS-EXISTE-REC-GRUPO
+                  ELSE
+                      MOVE 'UGDTREC SELECT GRUPO' TO WSV-ERR-MSG
+                      PERFORM 999910-TERMINACION-ANORMAL
+                  END-IF
+              END-IF
+              .
+
+         210400-RESET-ACUMULOS.
+              INITIALIZE WK-ACUMULADORES-GRUPO
+              MOVE 0 TO WA-IMP-SEGURO-PAG
+              .
+
+         220100-GRABAR-DATOS.
+             PERFORM 220101-CALCULAR-CUOTA-TOTAL
+             PERFORM 220102-GRABAR-S1
+             PERFORM 220110-GRABAR-S2-SI-NUEVO
+             .
+
+         220101-CALCULAR-CUOTA-TOTAL.
+             PERFORM 220111-INICIALIZAR-CUO-TOT
+             PERFORM 220112-CALCULAR-CUO-TOT
+             PERFORM 220115-AJUSTE-FINAL-CUO-TOT
+             .
+
+         220111-INICIALIZAR-CUO-TOT.
+             MOVE S1-TOTAL   TO WK-MONT-TOT-PAG
+             MOVE S1-PARCIAL TO WK-MONT-PAR-PAG
+             MOVE S1-INTCOMP TO WK-INTCOMP-TEMP
+             MOVE S1-INTMORA TO WK-INTMORA-TEMP
+             MOVE SPACES TO HV-LLIURE-IND2
+             .
+
+         220112-CALCULAR-CUO-TOT.
+             IF MAE-INDCUAMA = '1'
+                 PERFORM 220113-CUO-TOT-MANUAL
+             ELSE
+                 IF WK-MONT-TOT-PAG > 0
+                     PERFORM 220114-CUO-TOT-PAGO-TOTAL
+                 ELSE
+                     PERFORM 220116-CUO-TOT-SIMULADO
+                 END-IF
+             END-IF
+             .
+
+         220113-CUO-TOT-MANUAL.
+             MOVE S1-CUOTA TO WK-ULT-NUMREC-G
+             PERFORM ACCEDE-UGDTREC-MANUAL
+             MOVE WK-CUOT-TOT-MANUAL TO S1-CUO-TOT
+             .
+
+         220114-CUO-TOT-PAGO-TOTAL.
+             COMPUTE S1-CUO-TOT = WK-MONT-TOT-PAG
+                                  - WK-INTCOMP-TEMP
+                                  - WK-INTMORA-TEMP
+             .
+
+         220116-CUO-TOT-SIMULADO.
+             MOVE S1-FEVENC TO WK-ULT-FELIQ-G
+             MOVE S1-CUOTA  TO WK-ULT-NUMREC-G
+
+             PERFORM 230300-SIMULAR-CUOTAS
+             COMPUTE WK-CUOT-TOT-FIN = WK-CUOT-TOT-NUM
+                                     + WK-MONT-PAR-PAG
+             MOVE WK-CUOT-TOT-FIN TO S1-CUO-TOT
+
+             PERFORM 210849-OBTENER-DATA-UGDTREC
+
+             IF WS-EXISTE-REC-GRUPO = 'S'
+                 PERFORM 220117-CUO-TOT-CON-REC
+              ELSE
+                 PERFORM 220118-CUO-TOT-SIN-REC
+              END-IF
+              .
+
+         220117-CUO-TOT-CON-REC.
+             IF WS-INDPECO-VALOR = 0
+                AND WK-MONT-PAR-PAG > 0
+                AND WK-MONT-TOT-PAG = 0
+                 COMPUTE WK-CUOT-TOT-FIN = WK-MONT-PAR-PAG
+                                         + WK-CUOT-SEG-REC
+                 MOVE WK-CUOT-TOT-FIN TO S1-CUO-TOT
+             ELSE
+                 IF WS-INDPECO-VALOR = 1
+                    OR WS-INDPECO-VALOR = 2
+                     MOVE WK-CUOT-TOT-NUM TO S1-CUO-TOT
+                 ELSE
+                     COMPUTE WK-CUOT-TOT-FIN = WK-CUOT-TOT-NUM
+                                             + WK-MONT-PAR-PAG
+                     MOVE WK-CUOT-TOT-FIN TO S1-CUO-TOT
+                 END-IF
+             END-IF
+              .
+
+         220118-CUO-TOT-SIN-REC.
+             PERFORM 220119-OBTENER-LLIURE-IND2-IFA
+
+             IF WK-MONT-PAR-PAG > 0
+                AND WS-LLIURE-IND2-GRUPO = 'T'
+                 COMPUTE WK-CUOT-TOT-FIN = WK-MONT-PAR-PAG
+                                         + WK-CUOT-SEG-REC
+                 MOVE WK-CUOT-TOT-FIN TO S1-CUO-TOT
+             ELSE
+                 COMPUTE WK-CUOT-TOT-FIN = WK-CUOT-TOT-NUM
+                                         + WK-MONT-PAR-PAG
+                 MOVE WK-CUOT-TOT-FIN TO S1-CUO-TOT
+             END-IF
+             .
+
+         220119-OBTENER-LLIURE-IND2-IFA.
+             IF WS-LLIURE-IND2-GRUPO NOT = SPACES
+                 CONTINUE
+             ELSE
+                 MOVE ENT1-ENTIOFI TO HV-ENTIOFI
+                 MOVE ENT1-CUENTA  TO HV-CUENTA
+                 MOVE S1-FEVENC    TO HV-SAL1-FEVENC
+                 MOVE S1-CUOTA     TO HV-SAL1-CUOTA
+
+                 EXEC SQL
+                     SELECT LLIURE_IND2
+                       INTO :HV-LLIURE-IND2
+                       FROM UGDTIFA
+                      WHERE ENTIOFI = :HV-ENTIOFI
+                        AND CUENTA  = :HV-CUENTA
+                        AND UGFVNNOU = :HV-SAL1-FEVENC
+                        AND UGNREBSU = :HV-SAL1-CUOTA
+                        AND (UGTINCID = 'A'
+                          OR UGTINCID = 'T')
+                        AND UGYINDIF = 0
+                      ORDER BY UGFCPINC DESC, TIMESTAMP DESC
+                      FETCH FIRST 1 ROW ONLY
+                 END-EXEC
+
+                 IF SQLCODE = 0
+                     MOVE HV-LLIURE-IND2 TO WS-LLIURE-IND2-GRUPO
+                 ELSE
+                     MOVE SPACES TO WS-LLIURE-IND2-GRUPO
+                 END-IF
+             END-IF
+             .
+
+         220115-AJUSTE-FINAL-CUO-TOT.
+             IF WS-EXISTE-REC-GRUPO NOT = 'S'
+                AND WS-EXISTE-MVR-QUOTA = 0
+                AND WS-LLIURE-IND2-GRUPO = 'T'
+                AND S1-PARCIAL > 0
+                 COMPUTE WK-CUOT-TOT-FIN = WK-MONT-PAR-PAG
+                                         + WK-CUOT-SEG-REC
+                 MOVE WK-CUOT-TOT-FIN TO S1-CUO-TOT
+             END-IF
+             .
+
+         ACCEDE-UGDTREC-MANUAL.
+              MOVE 0 TO WK-CUOT-TOT-MANUAL
+              EXEC SQL
+                 SELECT CAPINIRE,
+                        INTINIRE,
+                        CORINIRE,
+                        GASINIRE
+                   INTO :HV-REC-CAPRECRE :HV-REC-CAPRECRE-IND,
+                        :HV-REC-INTRECRE :HV-REC-INTRECRE-IND,
+                        :HV-REC-CORRECRE :HV-REC-CORRECRE-IND,
+                        :HV-REC-GASRECRE :HV-REC-GASRECRE-IND
+                   FROM UGDTREC
+                  WHERE ENTIOFI = :HV-ENTIOFI
+                    AND CUENTA  = :HV-CUENTA
+                    AND NUMREC  = :WK-ULT-NUMREC-G
+                  FETCH FIRST 1 ROW ONLY
+              END-EXEC
+
+              IF SQLCODE = 0
+                  IF HV-REC-CAPRECRE-IND < 0
+                      MOVE 0 TO HV-REC-CAPRECRE
+                  END-IF
+                  IF HV-REC-INTRECRE-IND < 0
+                      MOVE 0 TO HV-REC-INTRECRE
+                  END-IF
+                  IF HV-REC-CORRECRE-IND < 0
+                      MOVE 0 TO HV-REC-CORRECRE
+                  END-IF
+                  IF HV-REC-GASRECRE-IND < 0
+                      MOVE 0 TO HV-REC-GASRECRE
+                  END-IF
+
+                  COMPUTE WK-CUOT-TOT-MANUAL = HV-REC-CAPRECRE
+                                              + HV-REC-INTRECRE
+                                              + HV-REC-CORRECRE
+                                              + HV-REC-GASRECRE
+              END-IF
+              .
+
+         220102-GRABAR-S1.
+             WRITE REG-S1DQPGDB
+             IF NOT WSS-FS-OK-S1DQPGDB
+                 MOVE 'ERROR WRITE S1DQPGDB' TO WSV-ERR-MSG
+                 PERFORM 999910-TERMINACION-ANORMAL
+             END-IF
+
+             ADD 1 TO WSA-REG-GRABA-S1DQPGDB
+             .
+
+        220110-GRABAR-S2-SI-NUEVO.
+                 IF S1-ENTIOFI NUMERIC
+                     AND S1-CUENTA NUMERIC
+                     IF S1-ENTIOFI NOT = WS-ULT-ENTIOFI-WR
+                         OR S1-CUENTA NOT = WS-ULT-CUENTA-WR
+                         INITIALIZE REG-S2DQCONT
+                         MOVE S1-ENTIOFI TO S2-ENTIOFI
+                         MOVE S1-CUENTA  TO S2-CUENTA
+                         WRITE REG-S2DQCONT
+                         IF NOT WSS-FS-OK-S2DQCONT
+                              MOVE 'ERROR WRITE S2DQCONT' TO WSV-ERR-MSG
+                              PERFORM 999910-TERMINACION-ANORMAL
+                         END-IF
+                         ADD 1 TO WSA-REG-GRABA-S2DQCONT
+                         MOVE S1-ENTIOFI TO WS-ULT-ENTIOFI-WR
+                         MOVE S1-CUENTA  TO WS-ULT-CUENTA-WR
+                     END-IF
+                 END-IF
+              .
+
+            230300-SIMULAR-CUOTAS.
+              INITIALIZE UGWCCRON-AREA
+
+              MOVE ENT1-ENTIOFI TO G81-CCC(01:08)
+              MOVE '00'         TO G81-CCC(09:02)
+              MOVE ENT1-CUENTA  TO G81-CCC(11:10)
+
+              MOVE PARM-STRING(1:2) TO G81-FEVALOR(05:02)
+              MOVE PARM-STRING(3:2) TO G81-FEVALOR(03:02)
+              MOVE PARM-STRING(5:2) TO G81-FEVALOR(01:02)
+
+              MOVE 'R' TO G81-OPCION
+              MOVE 'O' TO G81-CANAL
+              MOVE 'S' TO WS-UR9-CALL-OK
+
+              CALL WSC-UR9CSIM0 USING UGWCCRON-AREA
+                     ON EXCEPTION
+                         MOVE 'N' TO WS-UR9-CALL-OK
+              END-CALL
+
+              IF WS-UR9-CALL-OK = 'N'
+                  MOVE 0 TO WK-CUOT-TOT-NUM
+                  MOVE 0 TO WK-CUOT-SEG-REC
+              ELSE
+                  IF G8E-COD-ERROR = SPACES
+                      MOVE G81E-TOTAL(1)  TO WK-CUOT-TOT-NUM
+                      MOVE G81E-SEGDES(1) TO WK-CUOT-SEG-REC
+                  ELSE
+                      IF G8E-COD-ERROR(1:2) = '30'
+                          PERFORM ACCEDE-UGDTMAE
+                          IF MAE-INDCUAMA = '0'
+                              PERFORM ACCEDE-UGDTDRB
+                              IF DRB-UGFPRVTO = '9999-12-31'
+                                  PERFORM ACCEDE-UGDTREC
+                                  COMPUTE WK-CUOT-TOT-NUM = REC-CORINIRE
+                                                                    + REC-GASINIRE
+                                                                    + DRB-UGIQUOTA
+                              END-IF
+                          END-IF
+                      END-IF
+                  END-IF
+              END-IF
+              .
+
+         ACCEDE-UGDTMAE.
+              MOVE ENT1-ENTIOFI TO MAE-ENTIOFI
+              MOVE ENT1-CUENTA  TO MAE-CUENTA
+
+              EXEC SQL
+                 SELECT INDCUAMA
+                    INTO :MAE-INDCUAMA
+                    FROM UGDTMAE
+                  WHERE ENTIOFI = :MAE-ENTIOFI
+                     AND CUENTA  = :MAE-CUENTA
+              END-EXEC
+
+              IF SQLCODE NOT = 0
+                  MOVE SPACES TO MAE-INDCUAMA
+              END-IF
+              .
+
+         ACCEDE-UGDTDRB.
+              MOVE ENT1-ENTIOFI TO DRB-ENTIOFI
+              MOVE ENT1-CUENTA  TO DRB-CUENTA
+
+              EXEC SQL
+                 SELECT UGIQUOTA,
+                          UGFPRVTO
+                    INTO :DRB-UGIQUOTA,
+                          :DRB-UGFPRVTO
+                    FROM UGDTDRB
+                  WHERE ENTIOFI = :DRB-ENTIOFI
+                     AND CUENTA  = :DRB-CUENTA
+              END-EXEC
+
+              IF SQLCODE NOT = 0
+                  MOVE SPACES TO DRB-UGFPRVTO
+              END-IF
+              .
+
+         ACCEDE-UGDTREC.
+              MOVE ENT1-ENTIOFI TO REC-ENTIOFI
+              MOVE ENT1-CUENTA  TO REC-CUENTA
+              MOVE 1            TO REC-NUMREC
+
+              EXEC SQL
+                 SELECT CORINIRE,
+                          GASINIRE
+                    INTO :REC-CORINIRE,
+                          :REC-GASINIRE
+                    FROM UGDTREC
+                  WHERE ENTIOFI = :REC-ENTIOFI
+                     AND CUENTA  = :REC-CUENTA
+                     AND NUMREC  = :REC-NUMREC
+              END-EXEC
+
+              IF SQLCODE NOT = 0
+                  MOVE ZEROS TO REC-CORINIRE
+                  MOVE ZEROS TO REC-GASINIRE
+              END-IF
+              .
+
+         300000-FINAL.
+              MOVE WSC-00 TO RETURN-CODE
+              PERFORM 999800-CERRAR-ARCHIVOS
+              PERFORM 999920-CIFRAS-CONTROL
+              .
+
+         999000-ABRIR-ARCHIVOS.
+              OPEN INPUT  E1DQFILT
+                     OUTPUT S1DQPGDB
+                     OUTPUT S2DQCONT
+
+              IF NOT WSS-FS-OK-E1DQFILT
+                  MOVE 'ERROR OPEN E1DQFILT' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+
+              IF NOT WSS-FS-OK-S1DQPGDB
+                  MOVE 'ERROR OPEN S1DQPGDB' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+
+              IF NOT WSS-FS-OK-S2DQCONT
+                  MOVE 'ERROR OPEN S2DQCONT' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+              .
+
+         999100-LEE-ARCHIVO-E1DQFILT.
+              READ E1DQFILT AT END
+                     SET WSS-FS-EOF-E1DQFILT TO TRUE
+              END-READ
+
+              EVALUATE TRUE
+                  WHEN WSS-FS-OK-E1DQFILT
+                         ADD WSC-1 TO WSA-REG-LEIDOS-E1DQFILT
+                         MOVE ENT1-MONEDA TO WK-MONEDA-INPUT
+                  WHEN WSS-FS-EOF-E1DQFILT
+                         CONTINUE
+                  WHEN OTHER
+                         MOVE 'ERROR READ E1DQFILT' TO WSV-ERR-MSG
+                         PERFORM 999910-TERMINACION-ANORMAL
+              END-EVALUATE
+              .
+
+         999800-CERRAR-ARCHIVOS.
+              CLOSE E1DQFILT
+              IF NOT WSS-FS-OK-E1DQFILT
+                  MOVE 'ERROR CLOSE E1DQFILT' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+
+              CLOSE S1DQPGDB
+              IF NOT WSS-FS-OK-S1DQPGDB
+                  MOVE 'ERROR CLOSE S1DQPGDB' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+
+              CLOSE S2DQCONT
+              IF NOT WSS-FS-OK-S2DQCONT
+                  MOVE 'ERROR CLOSE S2DQCONT' TO WSV-ERR-MSG
+                  PERFORM 999910-TERMINACION-ANORMAL
+              END-IF
+              .
+
+         999910-TERMINACION-ANORMAL.
+              MOVE SQLSTATE TO WSV-SQLSTATE
+              DISPLAY '**************************************************'
+              DISPLAY '*     T E R M I N A C I O N   A N O R M A L      *'
+              DISPLAY '**************************************************'
+              DISPLAY '  STATUS   : ' WSV-CODERR
+              DISPLAY '  MENSAJE  : ' WSV-ERR-MSG
+              DISPLAY '  SQLCODE  : ' SQLCODE
+              DISPLAY '  SQLSTATE : ' SQLSTATE
+              DISPLAY '  CONTRATO : ' ENT1-ENTIOFI ENT1-CUENTA
+              DISPLAY '**************************************************'
+
+              MOVE WSC-16 TO WSV-RETURN-CODE
+              MOVE WSV-RETURN-CODE TO RETURN-CODE
+              PERFORM 999920-CIFRAS-CONTROL
+              STOP RUN
+              .
+
+         999920-CIFRAS-CONTROL.
+              DISPLAY '**************************************************'
+              DISPLAY '*        C I F R A S   D E   C O N T R O L       *'
+              DISPLAY '*------------------------------------------------*'
+              DISPLAY '* PROGRAMA : UG4CPAG1                            *'
+              DISPLAY '* OBJETIVO : CUOTAS PAGADAS SIN ICDTCAM          *'
+              DISPLAY '**************************************************'
+              DISPLAY 'REG. LEIDOS   ARCHIVO E1DQFILT : '
+                                                             WSA-REG-LEIDOS-E1DQFILT
+              DISPLAY 'REG. GRABADOS ARCHIVO S1DQPGDB : '
+                                                             WSA-REG-GRABA-S1DQPGDB
+              DISPLAY 'REG. GRABADOS ARCHIVO S2DQCONT : '
+                                                             WSA-REG-GRABA-S2DQCONT
+              DISPLAY '**************************************************'
+              STOP RUN.
+
